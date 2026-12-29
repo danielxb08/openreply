@@ -483,6 +483,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // already sent but whose public reply never posted (e.g. it hit a rate
     // limit) must still come back so the public reply can be retried.
     if (existingLog?.status === "SKIPPED_PLAN_LIMIT") continue;
+    // A frozen campaign finishes the people already in its queue (they have a
+    // DM log) but takes no new comments, e.g. while another tool handles a
+    // viral post's new traffic.
+    if (!existingLog && isFrozenCampaign(automation.id)) continue;
     if (
       !needsDm &&
       (alreadyPublicReplied || existingLog?.publicReplyDeliveryUnconfirmed || !automation.publicReplyEnabled)
@@ -1391,6 +1395,17 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     });
     throw error;
   }
+}
+
+/**
+ * Campaigns listed in FROZEN_CAMPAIGN_IDS (comma-separated ids) only finish
+ * work already started; new comments are ignored.
+ */
+function isFrozenCampaign(automationId: string): boolean {
+  return (process.env.FROZEN_CAMPAIGN_IDS ?? "")
+    .split(",")
+    .map((id) => id.trim())
+    .includes(automationId);
 }
 
 /**
