@@ -468,5 +468,6 @@
   "{name} Campaign Report": "{name} 活動報表",
   "{type} post": "{type} 貼文",
   "”": "」",
-  "← Campaigns": "← 返回活動列表"
+  "← Campaigns": "← 返回活動列表",
+  "To send several messages, put a line like [[+300]] between them: it waits that many minutes after the previous one. Nothing is sent after 24 hours, or once the person writes back.": "要傳送多則訊息，請在訊息之間放一行 [[+300]]：表示在上一則之後等待這麼多分鐘。超過 24 小時，或對方回覆後，就不再傳送。"
 }

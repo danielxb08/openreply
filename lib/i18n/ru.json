@@ -468,5 +468,6 @@
   "{name} Campaign Report": "Отчёт по кампании «{name}»",
   "{type} post": "Пост {type}",
   "”": "»",
-  "← Campaigns": "← Кампании"
+  "← Campaigns": "← Кампании",
+  "To send several messages, put a line like [[+300]] between them: it waits that many minutes after the previous one. Nothing is sent after 24 hours, or once the person writes back.": "Чтобы отправить несколько сообщений, поставьте между ними строку вида [[+300]]: столько минут пройдёт после предыдущего. Через 24 часа или после ответа человека ничего не отправляется."
 }

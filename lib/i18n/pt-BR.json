@@ -468,5 +468,6 @@
   "{name} Campaign Report": "Relatório da campanha {name}",
   "{type} post": "Publicação {type}",
   "”": "”",
-  "← Campaigns": "← Campanhas"
+  "← Campaigns": "← Campanhas",
+  "To send several messages, put a line like [[+300]] between them: it waits that many minutes after the previous one. Nothing is sent after 24 hours, or once the person writes back.": "Para enviar várias mensagens, coloque entre elas uma linha como [[+300]]: ela espera esses minutos depois da anterior. Nada é enviado depois de 24 horas, nem depois que a pessoa responder."
 }

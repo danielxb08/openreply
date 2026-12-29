@@ -68,6 +68,12 @@ export interface ProcessFollowUpJob {
   userId: string;
   automationId: string;
   commenterName?: string | null;
+  // Which message of the follow-up sequence this job sends (0 = the first).
+  // Absent on jobs queued before sequences existed, which means 0.
+  step?: number;
+  // When the sequence started (ms since epoch). Steps past Instagram's 24-hour
+  // window, or after the person wrote back, are not sent.
+  startedAt?: number;
 }
 
 // An inbound DM from a user. Campaigns with `dmTriggerEnabled` whose keywords

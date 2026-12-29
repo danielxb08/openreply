@@ -61,6 +61,14 @@ import {
   renderMessageWithoutLink,
 } from "@/lib/tracking/message";
 import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
+import {
+  FOLLOW_UP_WINDOW_MS,
+  followUpJobId,
+  parseFollowUpSteps,
+  recordInboundMessage,
+  repliedSince,
+  stepOffsetMs,
+} from "./follow-up-sequence";
 import { hashRecipientId } from "@/lib/tracking/server";
 
 import { ZernioApiError } from "@/lib/zernio/client";
@@ -1308,22 +1316,11 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     // some minutes later (followUpDelayMinutes) rather than immediately. The
     // deterministic job id dedupes repeat button taps to one follow-up per user.
     if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-      const delayMs =
-        Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000;
-      await getDMQueue().add(
-        FOLLOWUP_JOB_NAME,
-        {
-          instagramAccountId: automation.instagramAccount.instagramId,
-          accountConnectionId: automation.instagramAccountId,
-          userId,
-          automationId: automation.id,
-          commenterName,
-        },
-        {
-          delay: delayMs,
-          jobId: `followup_${automation.id}_${userId}`,
-        },
-      );
+      await scheduleFollowUpSequence({
+        automation,
+        userId,
+        commenterName,
+      });
     }
     await prisma.dmLog.upsert({
       where: {
@@ -1397,12 +1394,58 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
 }
 
 /**
- * Send the scheduled appreciation follow-up. Runs after its delay elapses.
- * Best-effort: if the message can't be delivered (e.g. the 24-hour messaging
- * window closed because the delay was long), it is logged, not retried forever.
+ * Queue the first message of a campaign's follow-up sequence. Each step queues
+ * the next one when it runs (see processFollowUp). The deterministic job id
+ * dedupes repeat button taps to one sequence per person.
+ */
+async function scheduleFollowUpSequence(params: {
+  automation: {
+    id: string;
+    instagramAccountId: string;
+    followUpMessage: string | null;
+    followUpDelayMinutes: number | null;
+    instagramAccount: { instagramId: string };
+  };
+  userId: string;
+  commenterName?: string | null;
+}): Promise<void> {
+  const { automation, userId, commenterName } = params;
+  const steps = parseFollowUpSteps(
+    automation.followUpMessage,
+    automation.followUpDelayMinutes
+  );
+  if (steps.length === 0) return;
+
+  await getDMQueue().add(
+    FOLLOWUP_JOB_NAME,
+    {
+      instagramAccountId: automation.instagramAccount.instagramId,
+      accountConnectionId: automation.instagramAccountId,
+      userId,
+      automationId: automation.id,
+      commenterName,
+      step: 0,
+      startedAt: Date.now(),
+    },
+    {
+      delay: steps[0].delayMinutes * 60_000,
+      jobId: followUpJobId(automation.id, userId, 0),
+    }
+  );
+}
+
+/**
+ * Send one scheduled follow-up message, then queue the next one in the
+ * sequence. Best-effort: a message that can't be delivered is logged, not
+ * retried forever. The sequence stops when the person has written back since
+ * it started, and never sends past Instagram's 24-hour messaging window.
  */
 async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
   const { instagramAccountId, userId, automationId, commenterName } = job.data;
+  const step = job.data.step ?? 0;
+  // Jobs queued before sequences existed have no start time: treat their own
+  // due time as the start, which keeps the old single follow-up behaviour.
+  const startedAt = job.data.startedAt ?? job.timestamp ?? Date.now();
 
   const automation = await prisma.automation.findFirst({
     where: { id: automationId, isActive: true, ...connectionScope(job.data) },
@@ -1416,6 +1459,27 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
     automation.instagramAccount.instagramId !== instagramAccountId ||
     !hasInstagramCredentials(automation.instagramAccount)
   ) {
+    return;
+  }
+
+  const steps = parseFollowUpSteps(
+    automation.followUpMessage,
+    automation.followUpDelayMinutes
+  );
+  const current = steps[step];
+  if (!current) return;
+
+  if (Date.now() - startedAt > FOLLOW_UP_WINDOW_MS) {
+    console.log(
+      `[DM Worker] Follow-up step ${step + 1} skipped: outside the 24-hour window`
+    );
+    return;
+  }
+
+  if (await repliedSince(instagramAccountId, userId, startedAt)) {
+    console.log(
+      `[DM Worker] Follow-up step ${step + 1} skipped: the person wrote back`
+    );
     return;
   }
 
@@ -1435,7 +1499,7 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
       instagramAccountId: automation.instagramAccount.instagramId,
       userId: userId,
       message: renderMessageWithoutLink({
-        message: automation.followUpMessage,
+        message: current.message,
         commenterName: commenterName ?? null,
       }),
     });
@@ -1444,7 +1508,29 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
       "[DM Worker] Failed to send follow-up message:",
       formatError(error)
     );
+    // A failed step ends the sequence: the window is likely closed, or the
+    // person blocked the account.
+    return;
   }
+
+  const next = steps[step + 1];
+  if (!next) return;
+  const dueAt = startedAt + stepOffsetMs(steps, step + 1);
+  if (dueAt - startedAt > FOLLOW_UP_WINDOW_MS) {
+    console.log(
+      `[DM Worker] Follow-up step ${step + 2} not scheduled: it would land outside the 24-hour window`
+    );
+    return;
+  }
+
+  await getDMQueue().add(
+    FOLLOWUP_JOB_NAME,
+    { ...job.data, step: step + 1, startedAt },
+    {
+      delay: Math.max(0, dueAt - Date.now()),
+      jobId: followUpJobId(automation.id, userId, step + 1),
+    }
+  );
 }
 
 /**
@@ -1457,6 +1543,10 @@ async function processFollowUp(job: Job<ProcessFollowUpJob>): Promise<void> {
  */
 async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const { instagramAccountId, messageId, messageText, senderId } = job.data;
+
+  // Any message from this person pauses their follow-up sequences, so the
+  // automation never talks over a real conversation.
+  await recordInboundMessage(instagramAccountId, senderId);
 
   const automations = await prisma.automation.findMany({
     where: {
@@ -1644,20 +1734,11 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
         // here exactly as it does after a button tap. Not scheduled behind the
         // follow prompt — no link went out yet in that branch.
         if (automation.followUpEnabled && automation.followUpMessage?.trim()) {
-          await getDMQueue().add(
-            FOLLOWUP_JOB_NAME,
-            {
-              instagramAccountId: automation.instagramAccount.instagramId,
-              accountConnectionId: automation.instagramAccountId,
-              userId: senderId,
-              automationId: automation.id,
-              commenterName,
-            },
-            {
-              delay: Math.max(0, automation.followUpDelayMinutes ?? 0) * 60_000,
-              jobId: `followup_${automation.id}_${senderId}`,
-            }
-          );
+          await scheduleFollowUpSequence({
+            automation,
+            userId: senderId,
+            commenterName,
+          });
         }
       }
 
