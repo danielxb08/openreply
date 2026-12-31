@@ -956,6 +956,11 @@ export async function refreshLongLivedToken(
   };
 }
 
+// Every field OpenReply needs delivered. Without messaging_postbacks the DM
+// buttons look fine but their taps never arrive, and campaigns stall after the
+// first DM. lib/ops/webhook-guard.ts checks and repairs these on a timer.
+export const REQUIRED_WEBHOOK_FIELDS = ["comments", "messages", "messaging_postbacks"];
+
 export async function subscribeInstagramAccountToWebhooks(
   instagramAccountId: string,
   auth: MetaAuth
@@ -970,7 +975,7 @@ export async function subscribeInstagramAccountToWebhooks(
         Authorization: `Bearer ${accessToken}`,
       },
       body: JSON.stringify({
-        subscribed_fields: ["comments", "messages", "messaging_postbacks"],
+        subscribed_fields: REQUIRED_WEBHOOK_FIELDS,
       }),
     }
   );

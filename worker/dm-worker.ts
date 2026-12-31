@@ -2,6 +2,7 @@ import { createDMWorker } from "@/lib/queue/dm-worker";
 import { recordWorkerHeartbeat } from "@/lib/ops/worker-health";
 import { reconcileComments } from "@/lib/polling/comment-reconciler";
 import { attachPendingNextReels } from "@/lib/automation/attach-next-reel";
+import { runWebhookGuard } from "@/lib/ops/webhook-guard";
 import os from "node:os";
 
 const worker = createDMWorker();
@@ -48,10 +49,28 @@ async function poll() {
 setTimeout(() => void poll(), 10_000);
 const pollTimer = setInterval(() => void poll(), POLL_INTERVAL_MS);
 
+// Keep the webhook subscriptions complete and raise an alarm if button taps
+// stop arriving. Hourly is plenty; Meta rarely drops a field on its own.
+const GUARD_INTERVAL_MS = 60 * 60_000;
+async function guard() {
+  try {
+    const result = await runWebhookGuard();
+    if (result.fixed.length || result.alerts.length || result.errors.length) {
+      console.log("[DM Worker] Webhook guard:", JSON.stringify(result));
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unknown error";
+    console.error("[DM Worker] Webhook guard failed:", message);
+  }
+}
+setTimeout(() => void guard(), 20_000);
+const guardTimer = setInterval(() => void guard(), GUARD_INTERVAL_MS);
+
 async function shutdown(signal: string) {
   console.log(`[DM Worker] ${signal} received, closing worker`);
   clearInterval(heartbeatTimer);
   clearInterval(pollTimer);
+  clearInterval(guardTimer);
   await worker.close();
   process.exit(0);
 }
